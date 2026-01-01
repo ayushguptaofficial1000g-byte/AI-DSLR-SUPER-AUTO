@@ -1,0 +1,58 @@
+name: AI Self Healing Build System
+on:
+  workflow_run:
+    workflows: ["Android Build"]
+    types: [completed]
+jobs:
+  heal:
+    runs-on: ubuntu-latest
+    steps:
+
+      - uses: actions/checkout@v4
+
+      - name: Stop if Success
+        if: ${{ github.event.workflow_run.conclusion == 'success' }}
+        run: echo "🎉 Build Success — No Fix Needed"
+
+      - name: Install Tools
+        if: ${{ github.event.workflow_run.conclusion != 'success' }}
+        run: sudo apt-get update && sudo apt-get install -y jq curl
+
+      - name: Download Logs
+        if: ${{ github.event.workflow_run.conclusion != 'success' }}
+        run: curl -L ${{ github.event.workflow_run.logs_url }} > logs.txt
+
+      - name: Ask AI to Fix
+        if: ${{ github.event.workflow_run.conclusion != 'success' }}
+        run: |
+          FIX=$(curl https://api.openai.com/v1/chat/completions           -H "Authorization: Bearer $OPENAI_TOKEN"           -H "Content-Type: application/json"           -d '{
+            "model": "gpt-4.1",
+            "messages": [
+              {"role":"system","content":"You are Android CI Fix AI. Read logs and output only bash fix commands."},
+              {"role":"user","content":"Fix Android project. Logs: '"$(cat logs.txt)"'"}
+            ]
+          }' | jq -r '.choices[0].message.content')
+
+          echo "$FIX" > fix.sh
+          chmod +x fix.sh
+          bash fix.sh || true
+
+      - name: Commit Fix
+        if: ${{ github.event.workflow_run.conclusion != 'success' }}
+        run: |
+          git config user.name "AI Fix Bot"
+          git config user.email "ai-fix@bot.com"
+          git add .
+          git commit -m "🤖 AI Auto Fix Applied"
+          git push
+
+      - name: Trigger Build Again
+        if: ${{ github.event.workflow_run.conclusion != 'success' }}
+        uses: benc-uk/workflow-dispatch@v1
+        with:
+          workflow: Android Build
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Final Message
+        if: ${{ github.event.workflow_run.conclusion == 'success' }}
+        run: echo "🎯 FINAL SUCCESS — APK Build Completed!"
